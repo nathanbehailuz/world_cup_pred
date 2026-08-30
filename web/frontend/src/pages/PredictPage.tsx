@@ -298,11 +298,20 @@ export function PredictPage() {
 
       {apiOk === false && (
         <div className="bg-error-container text-on-error-container border border-error/20 rounded p-4 text-body-sm">
-          API not reachable at <code className="font-mono">{API_BASE}</code>. Start it from the repo
-          root:
-          <pre className="mt-2 font-data-mono text-xs bg-surface-container-lowest/40 p-3 rounded overflow-x-auto">
-            {`.venv/bin/uvicorn web.api.main:app --reload --port 8000`}
-          </pre>
+          API not reachable at <code className="font-mono">{API_BASE}</code>
+          {API_BASE.includes('modal.run') ? (
+            <span>
+              . The Modal backend may be cold-starting or undeployed — try refresh in a minute, or
+              redeploy with <code className="font-mono">.venv/bin/modal deploy web/modal_app.py</code>.
+            </span>
+          ) : (
+            <>
+              . Start it from the repo root:
+              <pre className="mt-2 font-data-mono text-xs bg-surface-container-lowest/40 p-3 rounded overflow-x-auto">
+                {`.venv/bin/uvicorn web.api.main:app --reload --port 8000`}
+              </pre>
+            </>
+          )}
         </div>
       )}
 

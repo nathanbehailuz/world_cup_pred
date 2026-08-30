@@ -50,6 +50,8 @@ app = modal.App("world-cup-pred", image=image)
 
 
 @app.function(
+    # Keep one warm container — cold starts often exceed the SPA's health timeout.
+    min_containers=1,
     scaledown_window=300,
     timeout=120,
 )

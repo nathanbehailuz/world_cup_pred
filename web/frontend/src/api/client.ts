@@ -64,7 +64,8 @@ export async function getModelMeta(): Promise<ModelMeta> {
 
 export async function checkApiHealth(): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(2500) })
+    // Modal cold starts can take ~10–30s; keep this loose for production.
+    const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(45_000) })
     return res.ok
   } catch {
     return false
