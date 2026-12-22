@@ -1,5 +1,7 @@
 # Predicting World Cup 2026 Match Outcomes: Methodology Report
 
+> **Version scope.** This report describes the v1 final-result baseline. The [v2 decision](adr/0001-predict-regulation-results.md) changes the target to the regulation result, including stoppage time. V2 will use supplementary historical evidence, report exclusions and rebuild Elo and form using verified regulation data.
+
 ## 1. Problem formulation
 
 Given two national teams A and B and the match venue (home advantage or neutral ground), predict the probability distribution over three outcomes, reported to users as **Team A win / Draw / Team B win**. Internally, historical data encodes these as home and away slots (classes 0, 1, 2); for neutral World Cup matches the slot assignment is arbitrary and predictions are symmetrized (Section 4.3).
@@ -26,6 +28,8 @@ A single global model is trained on all international matches rather than one mo
 2. Normalize team names to canonical forms via an explicit alias map.
 3. Deduplicate fixtures that collide on (date, home team, away team) after normalization.
 4. Join shootout winners onto their matches by (date, home team, away team).
+
+**Final-result evaluation policy.** Historical results and their linked shootout records are authoritative for knockout winners. When a completed knockout match has a level score and the winner is unverified, display the score with the outcome marked pending. Count the match as played and exclude it from accuracy, log loss and the confusion matrix until verification.
 
 Only matches from **1990-01-01 onward** are used for model fitting. All matches (including pre-1990) feed the Elo computation.
 
