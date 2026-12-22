@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .paths import DB_PATH
+from .regulation import COLUMNS
 
 INITIAL_ELO = 1500.0
 HOME_ADVANTAGE = 100.0
@@ -103,6 +104,21 @@ def rolling_stats(history: deque, window: int) -> tuple[float, float, float, flo
     return float(points), float(gd), float(gf), float(ga)
 
 
+def observed_stats(history, window):
+    recent = list(history)[-window:]
+    totals = []
+    for i in range(1, 5):
+        observed = [item[i] for item in recent if item[i] is not None]
+        totals.append(sum(observed) if observed else float("nan"))
+    return tuple(totals)
+
+
+def counts(history, prefix=""):
+    return {f"{prefix}form_{name}_{window}":
+            sum(item[index] is not None for item in list(history)[-window:])
+            for window in (5, 10) for index, name in ((1, "results"), (2, "scores"))}
+
+
 def days_since(last_date: str | None, current_date: str) -> float:
     if not last_date:
         return 365.0
@@ -171,10 +187,7 @@ def squad_value_log(value: float | None) -> float:
 
 
 def load_matches(conn: sqlite3.Connection, cutoff: str | None = None) -> pd.DataFrame:
-    query = (
-        "SELECT date, home_team, away_team, home_score, away_score, "
-        "tournament, neutral, shootout_winner FROM matches"
-    )
+    query = "SELECT * FROM matches"
     params: tuple = ()
     if cutoff:
         query += " WHERE date < ?"
@@ -192,6 +205,10 @@ def build_features(
     teams: dict[str, TeamState] = {}
     feature_rows: list[dict] = []
 
+    regulation = "regulation_outcome" in matches
+    stats = observed_stats if regulation else rolling_stats
+    # Without kick-off times, all fixtures on one day see the same opening state.
+    day, opening = None, {}
     for row in matches.itertuples(index=False):
         home = row.home_team
         away = row.away_team
@@ -207,19 +224,28 @@ def build_features(
         home_state = teams[home]
         away_state = teams[away]
 
+        if regulation:
+            if day != match_date:
+                day, opening = match_date, {}
+            for name in (home, away):
+                state = teams[name]
+                if name not in opening:
+                    opening[name] = TeamState(state.elo, state.last_date, state.history.copy())
+            home_state, away_state = opening[home], opening[away]
+
         home_elo_pre = home_state.elo
         away_elo_pre = away_state.elo
 
-        home_pts_5, home_gd_5, home_gf_5, home_ga_5 = rolling_stats(
+        home_pts_5, home_gd_5, home_gf_5, home_ga_5 = stats(
             home_state.history, 5
         )
-        away_pts_5, away_gd_5, away_gf_5, away_ga_5 = rolling_stats(
+        away_pts_5, away_gd_5, away_gf_5, away_ga_5 = stats(
             away_state.history, 5
         )
-        home_pts_10, home_gd_10, home_gf_10, home_ga_10 = rolling_stats(
+        home_pts_10, home_gd_10, home_gf_10, home_ga_10 = stats(
             home_state.history, 10
         )
-        away_pts_10, away_gd_10, away_gf_10, away_ga_10 = rolling_stats(
+        away_pts_10, away_gd_10, away_gf_10, away_ga_10 = stats(
             away_state.history, 10
         )
 
@@ -275,15 +301,39 @@ def build_features(
                 "home_squad_value_log": home_squad_log,
                 "away_squad_value_log": away_squad_log,
                 "squad_value_log_diff": squad_diff,
-                "outcome": outcome_label(
+                "outcome": ({"home_win": 0, "draw": 1, "away_win": 2}.get(row.regulation_outcome)
+                            if regulation else outcome_label(
                     row.home_score,
                     row.away_score,
                     row.shootout_winner,
                     home,
                     away,
-                ),
+                )),
             }
         )
+
+        if regulation:
+            features = feature_rows[-1]
+            features.update({key: getattr(row, key) for key in
+                             (*COLUMNS, "tournament", "home_score", "away_score", "shootout_winner")})
+            features.update(counts(home_state.history, "home_"))
+            features.update(counts(away_state.history, "away_"))
+            if not row.participated:
+                continue
+            label = features["outcome"]
+            if label is not None:
+                expected = expected_score(home_elo_pre + (0 if neutral else HOME_ADVANTAGE),
+                                          away_elo_pre)
+                delta = k_factor(row.tournament) * ((1, 0.5, 0)[label] - expected)
+                teams[home].elo += delta
+                teams[away].elo -= delta
+            h, a = row.regulation_home_score, row.regulation_away_score
+            for name, gf, ga, points in ((home, h, a, (3, 1, 0)), (away, a, h, (0, 1, 3))):
+                goals = (None, None, None) if pd.isna(gf) or pd.isna(ga) else (gf-ga, gf, ga)
+                pts = points[label] if label is not None else None
+                teams[name].history.append((match_date, pts, *goals))
+                teams[name].last_date = match_date
+            continue
 
         # Update Elo after recording pre-match features. Ratings use the
         # on-field result (a shootout is a near-coin-flip tiebreaker and
@@ -321,8 +371,8 @@ def build_features(
 
     rating_rows = []
     for team, state in teams.items():
-        pts_5, gd_5, gf_5, ga_5 = rolling_stats(state.history, 5)
-        pts_10, gd_10, gf_10, ga_10 = rolling_stats(state.history, 10)
+        pts_5, gd_5, gf_5, ga_5 = stats(state.history, 5)
+        pts_10, gd_10, gf_10, ga_10 = stats(state.history, 10)
         squad_raw = (
             squad_value_as_of(squad_snapshots, team, squad_lookup_date)
             if squad_snapshots is not None and squad_lookup_date
@@ -331,6 +381,7 @@ def build_features(
         rating_rows.append(
             {
                 "team": team,
+                **(counts(state.history) if regulation else {}),
                 "elo": state.elo,
                 "form_pts_5": pts_5,
                 "form_gd_5": gd_5,
@@ -437,6 +488,11 @@ def run_feature_engineering(cutoff: str | None = None) -> None:
         )
 
     conn = sqlite3.connect(DB_PATH)
+    export_features(conn, cutoff)
+    conn.close()
+
+
+def export_features(conn: sqlite3.Connection, cutoff: str | None = None) -> None:
     matches = load_matches(conn, cutoff=cutoff)
     squad_snapshots = load_squad_snapshots(conn)
     label = f" (before {cutoff})" if cutoff else ""
@@ -461,8 +517,6 @@ def run_feature_engineering(cutoff: str | None = None) -> None:
     print("\nTop 10 by Elo:")
     for rank, row in enumerate(ratings.head(10).itertuples(index=False), start=1):
         print(f"  {rank:2d}. {row.team:<20s} {row.elo:7.1f}")
-
-    conn.close()
 
 
 def main() -> None:
