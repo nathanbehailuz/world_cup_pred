@@ -179,6 +179,32 @@ def data_is_current(min_date: str, force: bool = False) -> bool:
     return (needed - latest).days <= 1
 
 
+def import_history(conn, raw):
+    """Build the v2 matches export from preserved source files."""
+    from .regulation import import_history as ingest
+
+    ingest(conn, raw)
+
+
+def download_history(raw):
+    import requests
+
+    fjelstul = "https://raw.githubusercontent.com/jfjelstul/worldcup/master/data-csv/"
+    sources = {
+        "results.csv": MARTJ42_URL,
+        "shootouts.csv": SHOOTOUTS_URL,
+        "matches.csv": fjelstul + "matches.csv",
+        "goals.csv": fjelstul + "goals.csv",
+        "cup_finals.txt": ("https://raw.githubusercontent.com/openfootball/worldcup/"
+                           "master/2026--canada-usa-mexico/cup_finals.txt"),
+    }
+    raw.mkdir(parents=True, exist_ok=True)
+    for name, url in sources.items():
+        response = requests.get(url, timeout=120)
+        response.raise_for_status()
+        (raw / name).write_bytes(response.content)
+
+
 def run_download(force: bool = False, min_date: str | None = None) -> bool:
     """Download martj42 data if needed. Returns True if a download ran."""
     needed_through = min_date or date.today().isoformat()
@@ -188,6 +214,17 @@ def run_download(force: bool = False, min_date: str | None = None) -> bool:
             f"(use --force to re-download)."
         )
         return False
+
+    from . import paths
+    if getattr(paths, "MODEL_VERSION", "v1") == "v2":
+        raw = DB_PATH.parent / "raw"
+        download_history(raw)
+        conn = get_connection()
+        try:
+            import_history(conn, raw)
+        finally:
+            conn.close()
+        return True
 
     df = download_martj42()
     print(f"  martj42: {len(df)} matches "
@@ -218,7 +255,19 @@ def main() -> None:
         default=date.today().isoformat(),
         help="Require match data through this date (YYYY-MM-DD)",
     )
+    parser.add_argument("--raw-dir", help="Rebuild v2 offline from preserved source files")
     args = parser.parse_args()
+    if args.raw_dir:
+        from pathlib import Path
+        from . import paths
+        if getattr(paths, "MODEL_VERSION", "v1") != "v2":
+            parser.error("--raw-dir requires WC_MODEL_VERSION=v2")
+        conn = get_connection()
+        try:
+            import_history(conn, Path(args.raw_dir))
+        finally:
+            conn.close()
+        return
     run_download(force=args.force, min_date=args.min_date)
 
 
